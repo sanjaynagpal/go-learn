@@ -228,7 +228,7 @@ func writeJSON(w io.Writer, results []Result) error {
 
 func writeCSV(w io.Writer, results []Result, opts Options) error {
 	cw := csv.NewWriter(w)
-	header := []string{"target", "checked_at", "ip", "status", "protocol", "cipher", "expiry", "error"}
+	header := []string{"target", "ip", "checked_at", "status", "protocol", "cipher", "expiry", "error"}
 	if opts.Details {
 		header = append(header, "days_remaining", "subject", "issuer", "sans", "key_type", "signature_alg",
 			"sha256", "alpn", "key_exchange", "handshake_ms", "ocsp_stapled", "trusted", "trust_error", "chain_length")
@@ -242,7 +242,7 @@ func writeCSV(w io.Writer, results []Result, opts Options) error {
 		return err
 	}
 	for _, r := range results {
-		row := []string{r.Target, r.CheckedAt, r.IP, r.Status, r.Protocol, r.Cipher, r.Expiry, r.Error}
+		row := []string{r.Target, r.IP, r.CheckedAt, r.Status, r.Protocol, r.Cipher, r.Expiry, r.Error}
 		if opts.Details {
 			row = append(row, detailsColumns(r.Details)...)
 		}
