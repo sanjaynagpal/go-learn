@@ -1,0 +1,226 @@
+diff --git a/psadt/Deploy-Application.ps1 b/psadt/Deploy-Application.ps1
+index 7ef887d..d70dae8 100644
+--- a/psadt/Deploy-Application.ps1
++++ b/psadt/Deploy-Application.ps1
+@@ -89,6 +89,8 @@ Try {
+     [string]$installFolder = Join-Path $baseFolder 'gantry'
+     [string]$javaFolder    = Join-Path $baseFolder 'jre'
+     [string]$gantryExe     = Join-Path $installFolder 'gantry.exe'
++    [string]$shortcutFolder = Join-Path $envCommonStartMenuPrograms 'SwisKey Execution'
++    [string]$shortcutPath   = Join-Path $shortcutFolder 'SwisKey Execution (EXTERNAL).lnk'
+ 
+     ## package-spec.json expresses destinations as tokens so the packaging team
+     ## can retarget them. {SHORTCUTDIR} is deliberately NOT resolved - the Start
+@@ -185,6 +187,23 @@ Try {
+         $activeSetupStub = '"{0}" register' -f $gantryExe
+         Set-ActiveSetup -StubExePath $gantryExe -Arguments 'register' -Description $appName -Key '{2DEB8BE9-A9A7-5A3A-912C-28B58AB23910}' -Version '1,0,0,0'
+ 
++        ## ------------------------------------------------------------
++        ## Install receipt - what the .exe installer writes (machine scope)
++        ## ------------------------------------------------------------
++        $recordFolder = Join-Path $envProgramData 'swiskey-execution'
++        New-Folder -Path $recordFolder
++        Copy-File -Path (Join-Path (Split-Path $payloadRoot -Parent) 'install-record-prod-external.json') -Destination $recordFolder
++
++        ## ------------------------------------------------------------
++        ## All Users Start Menu shortcut (package-spec.json perUserShortcut)
++        ## ------------------------------------------------------------
++        ## The package owns it and removes the same path on uninstall. Delete this
++        ## block, and its twin in the uninstall branch, if shortcuts are not wanted.
++        New-Folder -Path $shortcutFolder
++        New-Shortcut -Path $shortcutPath -TargetPath $gantryExe `
++            -Arguments 'start browser -url https://swiskey-execution.ibb.ubs.com/request/webstart/gantryProtocolHandler.html' `
++            -IconLocation (Join-Path $baseFolder 'ske.ico') -Description $appName -WorkingDirectory $installFolder
++
+         [string]$installPhase = 'Post-Installation'
+ 
+         Write-Log -Message "Installed $appName to $installFolder" -Source $deployAppScriptFriendlyName
+@@ -221,6 +240,13 @@ Try {
+ 
+         Remove-RegistryKey -Key 'HKEY_LOCAL_MACHINE\SOFTWARE\SwisKeyExecution\gantry\PROD-EXTERNAL' -Recurse
+ 
++        ## Shortcut and receipt belong to this identity only, so always go.
++        Remove-File -Path $shortcutPath
++        Remove-File -Path (Join-Path $envProgramData 'swiskey-execution\install-record-prod-external.json')
++        ## Remove-Folder is recursive, so only take the shared folders if they are empty.
++        ForEach ($shared in @($shortcutFolder, (Join-Path $envProgramData 'swiskey-execution'))) {
++            If ((Test-Path -LiteralPath $shared) -and -not (Get-ChildItem -LiteralPath $shared -Force -ErrorAction SilentlyContinue)) { Remove-Folder -Path $shared }
++        }
+ 
+         [string]$installPhase = 'Post-Uninstallation'
+ 
+diff --git a/wix/build-msi-wix3.cmd b/wix/build-msi-wix3.cmd
+index 6c66432..a954f85 100644
+--- a/wix/build-msi-wix3.cmd
++++ b/wix/build-msi-wix3.cmd
+@@ -33,7 +33,10 @@ candle -arch x64 ^
+        "%HERE%product-wix3.wxs" "%HERE%jre.wxs"
+ if errorlevel 1 exit /b 1
+ 
+-light -out "%OUTPUT%" "%OBJ%\*.wixobj"
++REM ICE38/43/57/90 are expected for an All Users Start Menu shortcut in a per-machine
++REM package: ICE assumes ProgramMenuFolder is under the user profile. ALLUSERS=1 makes it
++REM resolve to the common Start Menu, so they are suppressed.
++light -sice:ICE38 -sice:ICE43 -sice:ICE57 -sice:ICE90 -out "%OUTPUT%" "%OBJ%\*.wixobj"
+ if errorlevel 1 exit /b 1
+ 
+ echo.
+diff --git a/wix/build-msi-wix4.cmd b/wix/build-msi-wix4.cmd
+index 0c30720..eb5e235 100644
+--- a/wix/build-msi-wix4.cmd
++++ b/wix/build-msi-wix4.cmd
+@@ -25,6 +25,12 @@ wix build -arch x64 ^
+     -o "%OUTPUT%"
+ if errorlevel 1 exit /b 1
+ 
++REM ICE38/43/57/90 are expected for an All Users Start Menu shortcut in a per-machine
++REM package: ICE assumes ProgramMenuFolder is under the user profile. ALLUSERS=1 makes it
++REM resolve to the common Start Menu, so they are suppressed.
++wix msi validate -sice ICE38 -sice ICE43 -sice ICE57 -sice ICE90 "%OUTPUT%"
++if errorlevel 1 exit /b 1
++
+ echo.
+ echo Built %OUTPUT%
+ echo Sign it before distribution - an unsigned MSI is refused by publisher rules.
+diff --git a/wix/product-wix3.wxs b/wix/product-wix3.wxs
+index dcafe1b..37f9455 100644
+--- a/wix/product-wix3.wxs
++++ b/wix/product-wix3.wxs
+@@ -68,6 +68,13 @@
+                     <Directory Id="JAVAFOLDER" Name="jre" />
+                 </Directory>
+             </Directory>
++            <Directory Id="CommonAppDataFolder">
++                <Directory Id="RECORDFOLDER" Name="swiskey-execution" />
++            </Directory>
++            <!-- perMachine scope resolves ProgramMenuFolder to the All Users Start Menu -->
++            <Directory Id="ProgramMenuFolder">
++                <Directory Id="SHORTCUTFOLDER" Name="SwisKey Execution" />
++            </Directory>
+         </Directory>
+ 
+         <ComponentGroup Id="LauncherFiles" Directory="INSTALLFOLDER">
+@@ -117,6 +124,8 @@
+                     <RegistryValue Type="string" Name="InstallMode" Value="STATIC" />
+                     <RegistryValue Type="string" Name="ModeReason" Value="packaged" />
+                     <RegistryValue Type="string" Name="TrustStoreType" Value="" />
++                    <!-- Not written by wax. Lets Intune/ConfigMgr tell an upgrade from a fresh install; same value PSADT writes. -->
++                    <RegistryValue Type="string" Name="PackageVersion" Value="2.0.0+ske2524.20261031" />
+                 </RegistryKey>
+             </Component>
+ 
+@@ -147,11 +156,43 @@
+             </Component>
+         </ComponentGroup>
+ 
++        <!-- Install receipt, as the .exe installer would write it (machine scope). -->
++        <ComponentGroup Id="InstallRecord" Directory="RECORDFOLDER">
++            <Component Id="InstallRecordFile" Guid="*">
++                <File Id="InstallRecordJson"
++                      Name="install-record-prod-external.json"
++                      Source="$(var.PayloadDir)\..\install-record-prod-external.json"
++                      KeyPath="yes" />
++                <RemoveFolder Id="RemoveRecordFolder" On="uninstall" />
++            </Component>
++        </ComponentGroup>
++
++        <!--
++            Optional All Users Start Menu shortcut (package-spec.json perUserShortcut).
++            The package owns it: Windows Installer removes it on uninstall. Delete this
++            group and its ComponentGroupRef if your standard forbids shortcuts.
++        -->
++        <ComponentGroup Id="StartMenuShortcut" Directory="SHORTCUTFOLDER">
++            <Component Id="SkeShortcut" Guid="*">
++                <Shortcut Id="SkeStartMenuShortcut"
++                          Name="SwisKey Execution (EXTERNAL)"
++                          Description="SwisKey Execution (PROD-EXTERNAL)"
++                          Target="[INSTALLFOLDER]gantry.exe"
++                          Arguments="start browser -url https://swiskey-execution.ibb.ubs.com/request/webstart/gantryProtocolHandler.html"
++                          WorkingDirectory="INSTALLFOLDER"
++                          Icon="SkeIcon" />
++                <RemoveFolder Id="RemoveShortcutFolder" On="uninstall" />
++                <RegistryValue Root="HKLM" Key="SOFTWARE\SwisKeyExecution\gantry\PROD-EXTERNAL" Name="ShortcutInstalled" Type="integer" Value="1" KeyPath="yes" />
++            </Component>
++        </ComponentGroup>
++
+         <Feature Id="Complete" Title="SwisKey Execution (PROD-EXTERNAL)" Level="1">
+             <ComponentGroupRef Id="LauncherFiles" />
+             <ComponentGroupRef Id="SharedFiles" />
+             <ComponentGroupRef Id="MachineRegistry" />
+             <ComponentGroupRef Id="JreComponents" />
++            <ComponentGroupRef Id="InstallRecord" />
++            <ComponentGroupRef Id="StartMenuShortcut" />
+         </Feature>
+ 
+     </Product>
+diff --git a/wix/product-wix4.wxs b/wix/product-wix4.wxs
+index 0ca99a1..e749726 100644
+--- a/wix/product-wix4.wxs
++++ b/wix/product-wix4.wxs
+@@ -70,6 +70,13 @@
+                 <Directory Id="JAVAFOLDER" Name="jre" />
+             </Directory>
+         </StandardDirectory>
++        <StandardDirectory Id="CommonAppDataFolder">
++            <Directory Id="RECORDFOLDER" Name="swiskey-execution" />
++        </StandardDirectory>
++        <!-- perMachine scope resolves ProgramMenuFolder to the All Users Start Menu -->
++        <StandardDirectory Id="ProgramMenuFolder">
++            <Directory Id="SHORTCUTFOLDER" Name="SwisKey Execution" />
++        </StandardDirectory>
+ 
+         <ComponentGroup Id="LauncherFiles" Directory="INSTALLFOLDER">
+             <Component Id="GantryExecutable">
+@@ -121,6 +128,8 @@
+                     <RegistryValue Type="string" Name="InstallMode" Value="STATIC" />
+                     <RegistryValue Type="string" Name="ModeReason" Value="packaged" />
+                     <RegistryValue Type="string" Name="TrustStoreType" Value="" />
++                    <!-- Not written by wax. Lets Intune/ConfigMgr tell an upgrade from a fresh install; same value PSADT writes. -->
++                    <RegistryValue Type="string" Name="PackageVersion" Value="2.0.0+ske2524.20261031" />
+                 </RegistryKey>
+             </Component>
+ 
+@@ -151,11 +160,43 @@
+             </Component>
+         </ComponentGroup>
+ 
++        <!-- Install receipt, as the .exe installer would write it (machine scope). -->
++        <ComponentGroup Id="InstallRecord" Directory="RECORDFOLDER">
++            <Component Id="InstallRecordFile">
++                <File Id="InstallRecordJson"
++                      Name="install-record-prod-external.json"
++                      Source="$(var.PayloadDir)\..\install-record-prod-external.json"
++                      KeyPath="yes" />
++                <RemoveFolder Id="RemoveRecordFolder" On="uninstall" />
++            </Component>
++        </ComponentGroup>
++
++        <!--
++            Optional All Users Start Menu shortcut (package-spec.json perUserShortcut).
++            The package owns it: Windows Installer removes it on uninstall. Delete this
++            group and its ComponentGroupRef if your standard forbids shortcuts.
++        -->
++        <ComponentGroup Id="StartMenuShortcut" Directory="SHORTCUTFOLDER">
++            <Component Id="SkeShortcut">
++                <Shortcut Id="SkeStartMenuShortcut"
++                          Name="SwisKey Execution (EXTERNAL)"
++                          Description="SwisKey Execution (PROD-EXTERNAL)"
++                          Target="[INSTALLFOLDER]gantry.exe"
++                          Arguments="start browser -url https://swiskey-execution.ibb.ubs.com/request/webstart/gantryProtocolHandler.html"
++                          WorkingDirectory="INSTALLFOLDER"
++                          Icon="SkeIcon" />
++                <RemoveFolder Id="RemoveShortcutFolder" On="uninstall" />
++                <RegistryValue Root="HKLM" Key="SOFTWARE\SwisKeyExecution\gantry\PROD-EXTERNAL" Name="ShortcutInstalled" Type="integer" Value="1" KeyPath="yes" />
++            </Component>
++        </ComponentGroup>
++
+         <Feature Id="Complete" Title="SwisKey Execution (PROD-EXTERNAL)" Level="1">
+             <ComponentGroupRef Id="LauncherFiles" />
+             <ComponentGroupRef Id="SharedFiles" />
+             <ComponentGroupRef Id="MachineRegistry" />
+             <ComponentGroupRef Id="JreComponents" />
++            <ComponentGroupRef Id="InstallRecord" />
++            <ComponentGroupRef Id="StartMenuShortcut" />
+         </Feature>
+ 
+     </Package>
